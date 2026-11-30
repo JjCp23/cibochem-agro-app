@@ -62,6 +62,21 @@ import {
   clavesDeGrupo,
   MOLECULAS_PARA_VERIFICAR,
 } from '../src/motores/resistencia.js';
+import {
+  consultarProblema,
+  CATALOGO_DE_PROBLEMAS,
+  formaFonetica,
+  distanciaDeEdicion,
+  parecidoDePalabras,
+  productosParaProblema,
+  explicacionSinProducto,
+  etiquetaDeObjetivo,
+} from '../src/motores/consulta.js';
+import {
+  PROBLEMAS_COMUNES,
+  SINTOMAS_COMUNES,
+  EXPLICACION_SIN_PRODUCTO,
+} from '../src/data/problemas.js';
 
 let fallos = 0;
 let pruebas = 0;
@@ -661,6 +676,356 @@ seccion('Bodega: valor del inventario');
   check(r.conPrecio === 1 && r.sinPrecio === 1 && Math.round(r.valor) === 425600, 'el resumen suma solo lo que tiene precio');
   check(formatearPesos(15855350) === '$ 15.855.350', `pesos con punto de miles (salió ${formatearPesos(15855350)})`);
   check(cantidadLegible(8470, 'g') === '8.47 Kg' && cantidadLegible(250, 'cc') === '250 cc', 'cantidades legibles');
+}
+
+// ────────────────────────────────────────────────────────────
+seccion('Buscador de problemas por nombre común');
+{
+  const nombres = (q) => consultarProblema(q).organismos.map((o) => o.nombre);
+  const primero = (q) => nombres(q)[0];
+
+  check(PROBLEMAS_COMUNES.length > 0 && SINTOMAS_COMUNES.length > 0, 'la base de problemas está vacía');
+  PROBLEMAS_COMUNES.forEach((p) => {
+    check(['plaga', 'enfermedad', 'maleza'].includes(p.tipo), `${p.nombres[0]}: tipo inválido "${p.tipo}"`);
+    check(p.nombres.length > 0 && p.que, `${p.nombres[0]}: falta nombre o descripción`);
+  });
+  // Todo objetivo citado existe en la taxonomía y toda explicación está definida
+  const objetivosValidos = new Set(RAMAS.flatMap((r) => r.objetivos.map((o) => o.id)));
+  PROBLEMAS_COMUNES.filter((p) => p.objetivo).forEach((p) =>
+    check(objetivosValidos.has(p.objetivo), `${p.nombres[0]}: objetivo "${p.objetivo}" no existe en la taxonomía`)
+  );
+  SINTOMAS_COMUNES.forEach((s) =>
+    s.objetivos.forEach((o) => check(objetivosValidos.has(o), `${s.que}: objetivo "${o}" no existe en la taxonomía`))
+  );
+  PROBLEMAS_COMUNES.filter((p) => p.sinProducto).forEach((p) =>
+    check(EXPLICACION_SIN_PRODUCTO[p.sinProducto], `${p.nombres[0]}: sin explicación para "${p.sinProducto}"`)
+  );
+  const idsCatalogo = new Set(CATALOGO_DE_PROBLEMAS.map((p) => p.id));
+  check(idsCatalogo.size === CATALOGO_DE_PROBLEMAS.length, 'ids repetidos en el catálogo de problemas');
+
+  // Fonética y parecido
+  check(formaFonetica('Quimica') === formaFonetica('kimika'), 'la fonética debería igualar qu/c con k');
+  check(formaFonetica('vaca') === formaFonetica('baca'), 'la fonética debería igualar v con b');
+  check(distanciaDeEdicion('broca', 'borca') === 1, 'una transposición cuesta 1');
+  check(parecidoDePalabras('pulgones', 'pulgones') === 1, 'palabra igual debería valer 1');
+  check(parecidoDePalabras('pulgon', 'pulgones') > 0, 'singular y plural deberían parecerse');
+  check(parecidoDePalabras('tomate', 'gusano') === 0, 'palabras distintas no deberían parecerse');
+
+  // Consultas de ejemplo: con tilde, sin tilde, mal escritas, con cultivo
+  check(primero('mosca blanca') === 'Mosca blanca', 'mosca blanca');
+  check(primero('mosca blanka') === 'Mosca blanca', 'mosca blanka (mal escrita)');
+  check(nombres('arañita roja').includes('Ácaros'), 'arañita roja debería llevar a ácaros');
+  check(nombres('aranita roja').includes('Ácaros'), 'aranita roja (sin tilde)');
+  check(nombres('broca').includes('Broca del café'), 'broca');
+  check(nombres('broka del cafe').includes('Broca del café'), 'broka del cafe');
+  check(nombres('gota de la papa').includes('Gota'), 'gota de la papa');
+  check(nombres('pulgón verde').includes('Pulgones') && nombres('pulgon verde').includes('Pulgones'), 'pulgón con y sin tilde');
+  check(nombres('babosas').includes('Babosas y caracoles'), 'babosas');
+
+  const tomate = consultarProblema('tengo manchas en la hoja del tomate');
+  check(tomate.cultivo?.id === 'tomate' && tomate.cultivo.nombre === 'Tomate', 'detecta el cultivo tomate');
+  check(tomate.sintomas.some((s) => s.objetivos.includes('manchas')), 'detecta el síntoma de manchas en la hoja');
+  check(tomate.organismos.length > 0, 'manchas en tomate debería sugerir problemas');
+  check(consultarProblema('cogollero del maiz').cultivo?.id === 'maiz', 'detecta el cultivo maíz');
+
+  // Consulta vacía o sin sentido: nada que mostrar
+  const vacia = consultarProblema('   ');
+  check(!vacia.cultivo && vacia.organismos.length === 0 && vacia.productos.length === 0, 'consulta vacía devuelve algo');
+  check(consultarProblema('xqzwv').organismos.length === 0, 'texto sin sentido no debería coincidir');
+  // El orden no cambia el resultado
+  check(primero('blanca mosca') === 'Mosca blanca', 'el orden de las palabras no debería importar');
+
+  // Productos por problema: solo los del objetivo, con los "Pronto" al final
+  const mosca = CATALOGO_DE_PROBLEMAS.find((p) => p.nombre === 'Mosca blanca');
+  const paraMosca = productosParaProblema(mosca, 'tomate');
+  check(paraMosca.length > 0 && paraMosca.length <= 5, 'mosca blanca debería tener hasta 5 productos');
+  check(paraMosca.every((p) => p.categoria === 'Insecticida'), 'mosca blanca solo con insecticidas');
+  check(
+    paraMosca.every((p, i) => i === 0 || !(paraMosca[i - 1].estado === 'Pronto' && p.estado !== 'Pronto')),
+    'los productos "Pronto" deberían ir al final'
+  );
+
+  // Sin producto: se explica, no se fuerza una recomendación
+  const nematodos = CATALOGO_DE_PROBLEMAS.find((p) => p.nombre === 'Nematodos');
+  check(productosParaProblema(nematodos).length === 0, 'nematodos no debería tener productos');
+  check(/nematicida/.test(explicacionSinProducto(nematodos)), 'nematodos debería explicar que no hay nematicida');
+  check(explicacionSinProducto(mosca) === null, 'un problema con producto no lleva explicación');
+  check(etiquetaDeObjetivo('chupadores') === 'Chupadores' && etiquetaDeObjetivo('zzz') === 'zzz', 'etiqueta de objetivo');
+
+  // Los productos de la consulta son los de buscarTexto
+  check(consultarProblema('glifosato').productos.length === buscarTexto('glifosato').length, 'productos de la consulta');
+}
+
+// ────────────────────────────────────────────────────────────
+seccion('Clima, plan de rotación, fincas y perfiles (almacenamiento simulado)');
+{
+  // Almacenamiento simulado: los almacenes leen window.localStorage al crearse,
+  // así que se define antes de importar los módulos de estado.
+  const guardado = new Map();
+  const recargas = { n: 0 };
+  globalThis.window = {
+    localStorage: {
+      getItem: (k) => (guardado.has(k) ? guardado.get(k) : null),
+      setItem: (k, v) => guardado.set(k, String(v)),
+      removeItem: (k) => guardado.delete(k),
+    },
+    location: { reload: () => { recargas.n += 1; } },
+  };
+  const clima = await import('../src/motores/clima.js');
+  const plan = await import('../src/motores/plan.js');
+  const fincas = await import('../src/estado/fincas.js');
+  const perfiles = await import('../src/estado/perfiles.js');
+
+  // ── Clima: umbrales y textos ──
+  const buena = { hora: '2025-03-07T07:00', t: 24, hr: 70, prob: 0, lluvia: 0, viento: 6, rafaga: 10, codigo: 0 };
+  const eval1 = (cambios, siguientes = []) => clima.evaluarHora({ ...buena, ...cambios }, siguientes);
+  const textos = (r) => r.motivos.map((m) => m.texto);
+  check(eval1({}).nivel === 0 && eval1({}).motivos.length === 0, 'una hora tranquila se puede aplicar (nivel 0)');
+  check(eval1({ viento: 16 }).nivel === 2 && textos(eval1({ viento: 16 })).includes('Viento fuerte (16 km/h): deriva'), 'más de 15 km/h es viento fuerte');
+  check(eval1({ viento: 15 }).nivel === 1 && textos(eval1({ viento: 15 })).includes('Viento moderado (15 km/h)'), '15 km/h todavía es solo viento moderado');
+  check(eval1({ viento: 10, rafaga: 18 }).nivel === 0, '10 km/h con ráfagas de 18 km/h está dentro del límite');
+  check(textos(eval1({ viento: 8, rafaga: 19 })).includes('Ráfagas de 19 km/h') && eval1({ viento: 8, rafaga: 19 }).nivel === 1, 'ráfagas sobre 18 km/h piden precaución');
+  check(textos(eval1({ viento: 12, rafaga: 26 })).includes('Ráfagas fuertes de 26 km/h: deriva') && eval1({ viento: 12, rafaga: 26 }).nivel === 2, 'ráfagas sobre 25 km/h: no aplicar');
+  check(textos(eval1({ viento: 1 })).includes('Casi sin viento: posible inversión térmica'), 'menos de 2 km/h avisa de inversión térmica');
+  check(eval1({ t: 29 }).nivel === 0 && eval1({ t: 30 }).nivel === 1 && eval1({ t: 33 }).nivel === 2, 'temperatura: 29 bien, sobre 29 precaución, sobre 32 no');
+  check(textos(eval1({ t: 33, hr: 80 })).includes('Mucho calor (33 °C): evaporación y quemazón'), 'texto de calor extremo');
+  check(eval1({ hr: 55 }).nivel === 0 && eval1({ hr: 54 }).nivel === 1 && eval1({ hr: 39 }).nivel === 2, 'humedad: bajo 55 precaución, bajo 40 no');
+  check(textos(eval1({ hr: 39, t: 20 })).includes('Aire muy seco (39 %): la gota se evapora'), 'texto de aire muy seco');
+  check(eval1({ prob: 29 }).nivel === 0 && eval1({ prob: 30 }).nivel === 1 && eval1({ prob: 60 }).nivel === 2, 'lluvia: 30 % precaución, 60 % no');
+  check(textos(eval1({ prob: 45 })).includes('Posible lluvia (45 %)'), 'texto de posible lluvia');
+  check(textos(eval1({ lluvia: 0.2 })).includes('Está lloviendo') && eval1({ lluvia: 0.2 }).nivel === 2, 'lluvia de 0,2 mm ya es "Está lloviendo"');
+  check(eval1({ lluvia: 0.19 }).nivel === 0, 'menos de 0,2 mm no cuenta como lluvia');
+  check(eval1({}, [{ prob: 80, lluvia: 0 }]).nivel === 2, 'la lluvia probable en las horas secas bloquea la hora');
+  check(textos(eval1({}, [{ prob: 80, lluvia: 0 }])).includes('Lluvia probable antes de que seque (80 %)'), 'texto de lluvia antes de que seque');
+  check(eval1({}, [{ prob: 0, lluvia: 0.6 }, { prob: 0, lluvia: 0.4 }]).nivel === 2, '1 mm de lluvia acumulada en las horas siguientes bloquea');
+  const d = clima.deltaT(24, 70);
+  check(d > 2 && d < 8, `Delta T de 24 °C con 70 % está en el rango ideal (salió ${d})`);
+  check(clima.deltaT(35, 30) > 10, 'aire caliente y seco sube el Delta T por encima de 10');
+  check(clima.deltaT(null, 50) === null && clima.deltaT(25, null) === null, 'sin dato no hay Delta T');
+  check(eval1({ t: 35, hr: 30 }).motivos[0].nivel === 2, 'los motivos salen del más grave al más leve');
+
+  // ── Clima: horas, ventanas y presión de hongos ──
+  const dia = (fecha, mal = () => false) =>
+    Array.from({ length: 24 }, (_, h) => ({
+      ...buena,
+      hora: `${fecha}T${String(h).padStart(2, '0')}:00`,
+      t: h < 8 ? 18 : 24,
+      hr: 70,
+      prob: mal(h) ? 90 : 0,
+    }));
+  const horas = [...dia('2025-03-07', (h) => h === 9), ...dia('2025-03-08')];
+  const evaluadas = clima.evaluarHoras(horas, { desde: 0, horasSecas: 1 });
+  check(evaluadas.length === 48 && evaluadas[9].nivel === 2, 'se evalúan todas las horas desde la actual');
+  check(evaluadas[8].nivel === 2, 'la hora anterior a la lluvia también se descarta (horas secas)');
+  check(clima.evaluarHoras(horas, { desde: -1 }).length === 0, 'sin hora actual no hay evaluación');
+  const ventanas = clima.ventanasRecomendadas(evaluadas);
+  check(ventanas[0].inicio === '2025-03-07T05:00' && ventanas[0].fin === '2025-03-07T08:00' && ventanas[0].horas === 3, 'primera ventana: de 5 a 8 a. m. (antes de la lluvia)');
+  check(ventanas[1].inicio === '2025-03-07T10:00' && ventanas[1].fin === '2025-03-07T18:00', 'segunda ventana: de 10 a. m. a 6 p. m. (el horario termina a las 18)');
+  check(ventanas[2].inicio === '2025-03-08T05:00' && ventanas[2].horas === 13, 'una ventana nunca cruza al día siguiente');
+  check(clima.ventanasRecomendadas(evaluadas, { minimoHoras: 5 }).every((v) => v.horas >= 5), 'el mínimo de horas filtra ventanas cortas');
+  const regulares = clima.evaluarHoras(dia('2025-03-07').map((h) => ({ ...h, viento: 12 })), { horasSecas: 2 });
+  const conPrecaucion = clima.ventanasRecomendadas(regulares);
+  check(conPrecaucion.length === 1 && conPrecaucion[0].nivel === 1, 'si ninguna hora es perfecta, ofrece las de precaución');
+  const lluvioso = clima.evaluarHoras(dia('2025-03-07', () => true), { horasSecas: 2 });
+  check(clima.ventanasRecomendadas(lluvioso).length === 0, 'con lluvia todo el día no hay ventana');
+  const humedas = (n, prob = 0) => Array.from({ length: 24 }, (_, i) => ({ hr: i < n ? 95 : 60, prob: i < n ? prob : 0 }));
+  check(clima.presionDeHongos(humedas(3)).nivel === 0 && clima.presionDeHongos(humedas(3)).texto === 'Presión baja de hongos en las próximas 24 h.', 'poca humedad: presión baja');
+  check(clima.presionDeHongos(humedas(4)).nivel === 1 && clima.presionDeHongos(humedas(4)).texto.includes('presión moderada'), '4 horas húmedas: presión moderada');
+  check(clima.presionDeHongos(humedas(8)).nivel === 2 && clima.presionDeHongos(humedas(8)).texto.includes('presión alta'), '8 horas húmedas: presión alta');
+  check(clima.presionDeHongos(humedas(4, 70)).nivel === 2, '4 horas húmedas y 3 lluviosas: presión alta');
+  check(clima.horaLegible('2025-03-07T00:00') === '12 a. m.' && clima.horaLegible('2025-03-07T12:00') === '12 m.' && clima.horaLegible('2025-03-07T15:00') === '3 p. m.' && clima.horaLegible('2025-03-07T09:00') === '9 a. m.', 'las horas se leen como en Colombia');
+  check(clima.descripcionDelTiempo(0) === 'Despejado' && clima.descripcionDelTiempo(3) === 'Nublado' && clima.descripcionDelTiempo(63) === 'Lluvia' && clima.descripcionDelTiempo(95) === 'Tormenta' && clima.descripcionDelTiempo(null) === '', 'códigos del tiempo en español');
+  const ahora = new Date(2025, 2, 7, 14, 35);
+  check(clima.horaIso(ahora) === '2025-03-07T14:00', 'la hora de open-meteo se redondea hacia abajo');
+  check(clima.indiceDeHoraActual(horas, ahora) === 14, 'se encuentra la hora actual en la lista');
+  check(clima.nombreDelDia('2025-03-07T16:00', ahora) === 'hoy' && clima.nombreDelDia('2025-03-08T06:00', ahora) === 'mañana' && clima.nombreDelDia('2025-03-09T06:00', ahora) === '2025-03-09', 'hoy, mañana o la fecha');
+  check(clima.horasDelPronostico({ hourly: { time: ['2025-03-07T00:00'], temperature_2m: [20] } })[0].viento === null, 'las columnas que faltan quedan en null');
+  check(clima.horasDelPronostico(null).length === 0, 'sin pronóstico no hay horas');
+
+  // ── Clima: descarga, caché y sin señal ──
+  const url = clima.urlDePronostico(4.6, -74.1);
+  check(url.startsWith('https://api.open-meteo.com/v1/forecast?') && url.includes('latitude=4.6') && url.includes('forecast_days=2') && url.includes('wind_speed_unit=kmh') && url.includes('America%2FBogota'), 'dirección del pronóstico de open-meteo');
+  check(clima.urlDeMunicipios('Rionegro').includes('countryCode=CO') && clima.urlDeMunicipios('Rionegro').includes('name=Rionegro'), 'dirección de búsqueda de municipios');
+  const pedidos = [];
+  let falla = false;
+  globalThis.fetch = async (u) => {
+    pedidos.push(u);
+    if (falla) throw new Error('sin red');
+    if (u.includes('geocoding')) {
+      return { ok: true, json: async () => ({ results: [{ name: 'Rionegro', admin2: 'Rionegro', admin1: 'Antioquia', latitude: 6.1551, longitude: -75.3737 }] }) };
+    }
+    return { ok: true, json: async () => ({ hourly: { time: ['2025-03-07T00:00'], temperature_2m: [20] } }) };
+  };
+  await clima.fijarLugarClima({ nombre: 'Finca', lat: 4.6, lon: -74.1, origen: 'municipio' });
+  check(pedidos.length === 1 && clima.PRONOSTICO_CLIMA.obtener()?.datos.hourly.time.length === 1, 'al fijar el lugar se baja el pronóstico');
+  check(JSON.parse(guardado.get('cibo:clima:lugar')).nombre === 'Finca' && guardado.has('cibo:clima:pronostico'), 'lugar y pronóstico quedan en cibo:clima:*');
+  await clima.cargarPronostico();
+  check(pedidos.length === 1, 'un pronóstico de menos de 30 minutos no se vuelve a pedir');
+  const guardadoCache = clima.PRONOSTICO_CLIMA.obtener();
+  check(clima.pronosticoVigente(clima.LUGAR_CLIMA.obtener(), guardadoCache) && !clima.pronosticoVigente(clima.LUGAR_CLIMA.obtener(), guardadoCache, guardadoCache.obtenido + 31 * 60 * 1000), 'el pronóstico vale 30 minutos');
+  check(!clima.pronosticoVigente({ lat: 5, lon: -74.1 }, guardadoCache), 'un pronóstico de otro sitio no sirve');
+  await clima.cargarPronostico({ forzar: true });
+  check(pedidos.length === 2, 'forzar vuelve a pedir');
+  falla = true;
+  await clima.cargarPronostico({ forzar: true });
+  check(clima.ESTADO_CLIMA.obtener().error.startsWith('No se pudo bajar el pronóstico') && !clima.ESTADO_CLIMA.obtener().cargando, 'si falla la red avisa y no queda cargando');
+  check(clima.PRONOSTICO_CLIMA.obtener()?.datos.hourly.time.length === 1, 'si falla la red se conserva el último pronóstico');
+  falla = false;
+  const municipios = await clima.buscarMunicipio('Rionegro');
+  check(municipios.length === 1 && municipios[0].nombre === 'Rionegro' && municipios[0].detalle === 'Antioquia' && municipios[0].lat === 6.155 && municipios[0].origen === 'municipio', 'municipios: nombre, detalle sin repetir, coordenadas a 3 decimales');
+  check(clima.HORAS_SECAS.obtener() === 2 && clima.OPCIONES_HORAS_SECAS.map((o) => o.horas).join() === '1,2,4,6', 'por defecto 2 horas secas; se ofrecen 1, 2, 4 y 6');
+
+  // ── Plan de rotación ──
+  const fungicida = { categorias: ['Fungicida'], objetivo: 'hongos-foliares' };
+  const p1 = plan.planDeRotacion({ criterio: fungicida, aplicaciones: 6, intervaloDias: 14, inicio: '2025-03-01' });
+  check(p1.pasos.length === 6 && p1.pasos.every((p, i) => p.numero === i + 1), 'el plan trae el número de aplicaciones pedido');
+  check(p1.pasos[0].fecha === '2025-03-01' && p1.pasos[1].fecha === '2025-03-15' && p1.pasos[2].fecha === '2025-03-29', 'las fechas se separan por el intervalo');
+  let anterior = null;
+  p1.pasos.forEach((p) => {
+    if (!p.producto || plan.esMultisitio(p.producto)) return;
+    check(!anterior || !compartenModoDeAccion(p.producto, anterior), `paso ${p.numero}: ${p.producto.nombre} no repite el sitio de acción del anterior`);
+    anterior = p.producto;
+  });
+  Object.entries(p1.usos).forEach(([clave, veces]) => {
+    const [sistema, codigo] = clave.split(':');
+    check(veces <= plan.maximoDeUsos(sistema, codigo), `el plan no pasa el máximo de usos de ${clave} (${veces})`);
+  });
+  p1.pasos
+    .filter((p) => p.producto && p.producto.categoria === 'Fungicida' && !plan.esMultisitio(p.producto) && clavesDeGrupo(p.producto).some((c) => plan.riesgoDeSitio(...c.split(':')) === 'alto'))
+    .forEach((p) => check(p.acompanante && plan.esMultisitio(p.acompanante) && p.motivo.includes('Es de riesgo alto'), `paso ${p.numero}: el de riesgo alto va con un multisitio`));
+  check(p1.pasos[0].motivo.startsWith('Arranca con '), 'el primer paso dice con qué arranca');
+  check(p1.pasos[1].motivo.startsWith('Cambia a ') && p1.pasos[1].motivo.includes('lo anterior fue'), 'los demás pasos explican el cambio de sitio');
+  check(p1.pasos[5].motivo.startsWith('Solo multisitio:'), 'cuando los demás sitios se agotan, el plan queda en multisitio');
+  const largo = plan.planDeRotacion({ criterio: fungicida, aplicaciones: 12, inicio: '2025-03-01' });
+  check(largo.pasos.every((p) => p.producto || p.aviso.startsWith('Ninguna opción del portafolio')), 'un paso sin producto trae su aviso');
+  const insecticida = { categorias: ['Insecticida'], objetivo: 'chupadores' };
+  const p2 = plan.planDeRotacion({ criterio: insecticida, aplicaciones: 4, inicio: '2025-03-01' });
+  check(p2.pasos.slice(1).every((p, i) => !p.producto || !p2.pasos[i].producto || !compartenModoDeAccion(p.producto, p2.pasos[i].producto)), 'insecticidas: ninguna aplicación repite el sitio de la anterior');
+  check(p2.sistemas.length === 1 && p2.sistemas[0] === 'IRAC', 'el plan resume los sistemas usados');
+  const previo = p1.pasos[0].producto;
+  const p3 = plan.planDeRotacion({ criterio: fungicida, aplicaciones: 3, inicio: '2025-03-01', previos: [previo] });
+  check(!compartenModoDeAccion(p3.pasos[0].producto, previo) && p3.pasos[0].motivo.startsWith('Cambia a '), 'con una aplicación previa, el plan arranca cambiando de sitio');
+  check(plan.planDeRotacion({ criterio: { categorias: ['Fungicida'], objetivo: 'objetivo-inexistente' }, aplicaciones: 2, inicio: '2025-03-01' }).pasos.every((p) => !p.producto && p.aviso), 'sin candidatos solo quedan avisos');
+  check(plan.maximoDeUsos('FRAC', '11') === 2 && plan.maximoDeUsos('FRAC', '3') === 3 && plan.maximoDeUsos('FRAC', 'M03') === Infinity, 'topes: riesgo alto 2, medio 3, multisitio sin tope');
+  check(plan.INTERVALOS_DEL_PLAN.join() === '7,10,14,21,30' && Object.keys(plan.REGLAS_DE_VENTANA).join() === 'IRAC,FRAC,HRAC', 'intervalos y reglas de ventana del plan');
+  const texto = plan.textoDelPlan({ titulo: 'Plan', pasos: p1.pasos.slice(0, 2), nota: 'Nota' });
+  check(texto.startsWith('Plan\n\n1. 1 mar: ') && texto.includes('\n2. 15 mar: ') && texto.endsWith('Dosis y cultivo registrado: según la etiqueta ICA de cada producto.'), 'texto del plan para compartir');
+  check(plan.textoDelPlan({ titulo: 'T', pasos: [{ numero: 1, fecha: '2025-03-01', producto: null }] }).includes('1. 1 mar: sin opción del portafolio'), 'un paso vacío se dice en el texto');
+
+  // ── Fechas ──
+  const hoy = new Date(2025, 2, 10, 9, 0);
+  check(plan.fechaIso(hoy) === '2025-03-10' && plan.fechaIso(plan.sumarDias(hoy, 25)) === '2025-04-04', 'fechas ISO y suma de días (cruza de mes)');
+  check(plan.diasDesde('2025-03-08', hoy) === 2 && plan.diasDesde('2025-03-12', hoy) === -2, 'días desde una fecha');
+  check(plan.fechaRelativa('2025-03-10', hoy) === 'hoy' && plan.fechaRelativa('2025-03-09', hoy) === 'ayer' && plan.fechaRelativa('2025-03-11', hoy) === 'mañana' && plan.fechaRelativa('2025-03-05', hoy) === 'hace 5 días' && plan.fechaRelativa('2025-03-13', hoy) === 'en 3 días', 'fechas relativas');
+  check(plan.fechaCorta('2025-12-01') === '1 dic', 'fecha corta');
+
+  // ── Fincas, lotes y registros ──
+  const idFinca = fincas.guardarFinca({ nombre: 'La Esperanza', municipio: 'Rionegro' });
+  const idLote = fincas.guardarLote({ nombre: 'Lote 1', fincaId: idFinca, cultivoId: 'papa', siembra: '2025-01-15' });
+  check(fincas.FINCAS.obtener().length === 1 && fincas.LOTES.obtener()[0].fincaId === idFinca, 'finca y lote creados');
+  fincas.guardarFinca({ id: idFinca, municipio: 'La Ceja' });
+  check(fincas.FINCAS.obtener().length === 1 && fincas.FINCAS.obtener()[0].nombre === 'La Esperanza' && fincas.FINCAS.obtener()[0].municipio === 'La Ceja', 'editar una finca no la duplica ni pierde campos');
+  check(JSON.parse(guardado.get('cibo:fincas'))[0].municipio === 'La Ceja' && guardado.has('cibo:lotes'), 'se guarda en cibo:fincas y cibo:lotes');
+
+  // Un producto de riesgo alto (no multisitio): dos usos agotan su sitio de acción
+  const riesgoso = PRODUCTOS.find(
+    (p) => p.sistema && p.estado !== 'Pronto' && !plan.esMultisitio(p) && clavesDeGrupo(p).length === 1 && plan.riesgoDeSitio(...clavesDeGrupo(p)[0].split(':')) === 'alto'
+  );
+  const otro = PRODUCTOS.find((p) => p.sistema && p.estado !== 'Pronto' && !compartenModoDeAccion(p, riesgoso));
+  const hoyReal = new Date();
+  const dias = (n) => plan.fechaIso(plan.sumarDias(hoyReal, n));
+  const tanda = fincas.agregarRegistros({ loteId: idLote, fecha: dias(-20), items: [{ productoId: riesgoso.id, dosis: '1 L/ha' }, { productoId: otro.id }] });
+  check(tanda.length === 2 && tanda[0].tanda === tanda[1].tanda && tanda[0].estado === 'aplicado' && tanda[0].origen === 'manual' && tanda[0].dosis === '1 L/ha', 'una tanda comparte fecha, estado y marca');
+  fincas.agregarRegistros({ loteId: idLote, fecha: dias(-10), items: [{ productoId: riesgoso.id }] });
+  const [prog] = fincas.agregarRegistros({ loteId: idLote, fecha: dias(-3), estado: 'programado', items: [{ productoId: otro.id }], origen: 'plan' });
+  fincas.agregarRegistros({ loteId: idLote, fecha: dias(3), estado: 'programado', items: [{ molecula: 'Clorpirifos' }] });
+  fincas.agregarRegistros({ loteId: idLote, fecha: dias(30), estado: 'programado', items: [{ productoId: otro.id }] });
+  check(fincas.REGISTROS.obtener().length === 6 && JSON.parse(guardado.get('cibo:registros')).length === 6, 'los registros se guardan en cibo:registros');
+  const lote = fincas.LOTES.obtener()[0];
+  const estado = fincas.estadoDelLote(lote, fincas.REGISTROS.obtener(), hoyReal);
+  check(estado.aplicados.length === 3 && estado.programados.length === 3, 'el lote separa lo aplicado de lo programado');
+  check(estado.aplicados[0].fecha === dias(-20) && estado.ultimo.fecha === dias(-10), 'lo aplicado va de lo más viejo a lo más nuevo y la última es la más reciente');
+  check(estado.proxima.id === prog.id && estado.diasParaProxima === -3, 'la próxima aplicación es la programada más cercana (atrasada = días negativos)');
+  const claveRiesgosa = clavesDeGrupo(riesgoso)[0];
+  check(estado.resistencia.usos[claveRiesgosa] === 2 && estado.resistencia.agotados.some((a) => a.clave === claveRiesgosa), 'dos usos de un sitio de riesgo alto lo agotan en el ciclo');
+  check(estado.resistencia.ultimoPorSistema[riesgoso.sistema].dias >= 0, 'se recuerda la última aplicación de cada sistema');
+  check(fincas.registrosDelCiclo(fincas.REGISTROS.obtener(), { ...lote, siembra: dias(-1) }, hoyReal).length === 0, 'lo anterior a la siembra no cuenta en el ciclo');
+  check(fincas.registrosDelCiclo(fincas.REGISTROS.obtener(), { ...lote, siembra: undefined }, hoyReal).length === 3, 'sin fecha de siembra cuentan los últimos seis meses');
+  const alertas = fincas.alertasDeLotes([lote], fincas.REGISTROS.obtener(), hoyReal);
+  check(alertas.map((a) => a.tipo).join() === 'atrasada,proxima,agotado', 'alertas: atrasada, próxima y sitio agotado, en ese orden (lo que cae en más de 7 días no avisa)');
+  check(alertas[0].dias === -3 && alertas[1].dias === 3, 'las alertas traen los días');
+  const historial = fincas.historialDelLote(fincas.REGISTROS.obtener(), idLote);
+  check(historial.length === 6 && historial[0].fecha === dias(30) && historial[5].fecha === dias(-20), 'historial del lote: lo más reciente primero');
+  fincas.marcarAplicado(prog.id, dias(-1));
+  check(fincas.REGISTROS.obtener().find((r) => r.id === prog.id).estado === 'aplicado' && fincas.REGISTROS.obtener().find((r) => r.id === prog.id).fecha === dias(-1), 'marcar como aplicada cambia estado y fecha');
+  fincas.borrarRegistro(prog.id);
+  check(fincas.REGISTROS.obtener().length === 5 && !fincas.REGISTROS.obtener().some((r) => r.id === prog.id), 'borrar un registro');
+  check(fincas.productoDeRegistro({ molecula: 'Clorpirifos' })?.externo === true && fincas.productoDeRegistro({ productoId: 'no-existe' }) === null, 'un registro puede ser del portafolio o una molécula de otra casa');
+
+  // copia de seguridad
+  const copia = fincas.exportarLotes();
+  check(copia.app === 'CiboCAMPO' && copia.tipo === 'lotes' && copia.version === 1 && copia.registros.length === 5, 'la copia de seguridad trae fincas, lotes y registros');
+  let rechazo = false;
+  try { fincas.importarLotes({ app: 'otra' }); } catch { rechazo = true; }
+  check(rechazo, 'no se importa un archivo que no es de CiboCAMPO');
+  fincas.agregarRegistros({ loteId: idLote, fecha: dias(-1), items: [{ productoId: otro.id }] });
+  const resumen = fincas.importarLotes(JSON.parse(JSON.stringify(copia)));
+  check(resumen.registros === 5 && fincas.REGISTROS.obtener().length === 6, 'importar mezcla por id: no borra lo que ya había');
+
+  // lote activo y borrado en cascada
+  fincas.LOTE_ACTIVO.fijar(idLote);
+  const idLote2 = fincas.guardarLote({ nombre: 'Lote 2', fincaId: idFinca });
+  fincas.agregarRegistros({ loteId: idLote2, items: [{ productoId: otro.id }] });
+  check(fincas.REGISTROS.obtener().find((r) => r.loteId === idLote2).fecha === plan.fechaIso(new Date()), 'sin fecha, el registro es de hoy');
+  fincas.borrarLote(idLote);
+  check(fincas.LOTE_ACTIVO.obtener() === '' && guardado.get('cibo:lote-activo') === '""', 'borrar el lote activo suelta el lote activo');
+  check(!fincas.REGISTROS.obtener().some((r) => r.loteId === idLote) && fincas.REGISTROS.obtener().length === 1, 'borrar un lote borra sus registros y deja los de otros lotes');
+  fincas.borrarFinca(idFinca);
+  check(fincas.FINCAS.obtener().length === 0 && fincas.LOTES.obtener().length === 0 && fincas.REGISTROS.obtener().length === 0, 'borrar una finca borra sus lotes y registros');
+  fincas.irALotes({ vista: 'nuevo' });
+  check(fincas.PEDIDO_DE_LOTES.obtener().vista === 'nuevo' && typeof fincas.PEDIDO_DE_LOTES.obtener().vez === 'number', 'pedido de abrir la pestaña de lotes');
+
+  // ── Perfiles ──
+  const A = perfiles.crearPerfil({ nombre: 'Ana', rol: 'agronomo', zona: null, cultivos: ['papa'], letraGrande: false, color: perfiles.COLORES_DE_PERFIL[0] });
+  check(perfiles.PERFILES.obtener().length === 1 && perfiles.PERFIL_ACTIVO.obtener() === A.id && recargas.n === 0, 'el primer perfil queda activo sin reabrir la app');
+  check(JSON.parse(guardado.get('cibo:perfiles'))[0].nombre === 'Ana' && JSON.parse(guardado.get('cibo:perfil-activo')) === A.id, 'perfiles en cibo:perfiles y cibo:perfil-activo');
+  guardado.set('cibo:favoritos', '["a1"]');
+  guardado.set('cibo:lotes', '[{"id":"l"}]');
+  await new Promise((r) => setTimeout(r, 5)); // el id del perfil sale de la hora: que no coincidan
+  const B = perfiles.crearPerfil({ nombre: 'Beto', rol: 'operario', cultivos: [] }, { reabrirApp: false });
+  check(perfiles.PERFIL_ACTIVO.obtener() === B.id && !guardado.has('cibo:favoritos') && !guardado.has('cibo:lotes'), 'el perfil nuevo arranca en blanco');
+  check(guardado.get(perfiles.claveDePerfil(A.id, 'cibo:favoritos')) === '["a1"]' && guardado.get(perfiles.claveDePerfil(A.id, 'cibo:lotes')) === '[{"id":"l"}]', 'lo del perfil anterior se guarda aparte');
+  check(recargas.n === 0, 'sin reabrirApp no se recarga');
+  guardado.set('cibo:favoritos', '["b1"]');
+  perfiles.cambiarPerfil(A.id);
+  check(perfiles.PERFIL_ACTIVO.obtener() === A.id && guardado.get('cibo:favoritos') === '["a1"]' && recargas.n === 1, 'cambiar de perfil devuelve sus datos y reabre la app');
+  check(guardado.get(perfiles.claveDePerfil(B.id, 'cibo:favoritos')) === '["b1"]', 'los datos del perfil que sale quedan guardados');
+  perfiles.cambiarPerfil(A.id);
+  check(recargas.n === 1, 'cambiar al perfil que ya está activo no hace nada');
+  perfiles.editarPerfil(A.id, { nombre: 'Ana María', letraGrande: true });
+  check(perfiles.PERFILES.obtener()[0].nombre === 'Ana María' && perfiles.PERFILES.obtener()[0].letraGrande === true && perfiles.PERFILES.obtener()[0].rol === 'agronomo', 'editar un perfil conserva el resto');
+  perfiles.borrarPerfil(B.id);
+  check(perfiles.PERFILES.obtener().length === 1 && !guardado.has(perfiles.claveDePerfil(B.id, 'cibo:favoritos')) && guardado.get('cibo:favoritos') === '["a1"]' && recargas.n === 1, 'borrar un perfil inactivo borra solo sus datos');
+  perfiles.borrarPerfil(A.id);
+  check(perfiles.PERFILES.obtener().length === 0 && perfiles.PERFIL_ACTIVO.obtener() === '' && !guardado.has('cibo:favoritos') && recargas.n === 2, 'borrar el único perfil deja la app en blanco y la reabre');
+  check(perfiles.CLAVES_DEL_PERFIL.length === 17 && perfiles.CLAVES_DEL_PERFIL.includes('cibo:registros') && perfiles.CLAVES_DEL_PERFIL.includes('cibo:clima:pronostico'), 'claves que cada perfil guarda aparte');
+  check(perfiles.rolDe('operario').corto === 'Operario' && perfiles.rolDe('nada').id === 'agronomo' && perfiles.ROLES.length === 5, 'roles de uso');
+
+  // nombre, actividad y consejo
+  check(perfiles.primerNombre('  juan pérez') === 'Juan' && perfiles.primerNombre('jose luis perez') === 'Jose Luis' && perfiles.primerNombre('') === '', 'nombre con que se saluda');
+  check(perfiles.iniciales('ana maría pérez') === 'AM' && perfiles.iniciales('ana') === 'A' && perfiles.iniciales('') === '?', 'iniciales del perfil');
+  for (let i = 0; i < 305; i += 1) perfiles.registrarActividad('diagnostico');
+  check(perfiles.ACTIVIDAD.obtener().length === 300 && perfiles.ACTIVIDAD.obtener()[0].tipo === 'diagnostico' && guardado.has('cibo:actividad'), 'la actividad guarda las últimas 300');
+  check(plan.fechaIso(perfiles.inicioDeSemana(new Date(2025, 2, 6, 15))) === '2025-03-03' && plan.fechaIso(perfiles.inicioDeSemana(new Date(2025, 2, 9, 15))) === '2025-03-03' && plan.fechaIso(perfiles.inicioDeSemana(new Date(2025, 2, 10))) === '2025-03-10', 'la semana empieza el lunes');
+  check(perfiles.cultivosOrdenados(['cafe']).length === CULTIVOS.length && perfiles.cultivosOrdenados([CULTIVOS[2].id])[0].id === CULTIVOS[2].id, 'los cultivos del perfil van primero y no se pierde ninguno');
+  const c1 = perfiles.consejoDelDia({ id: 'p1', cultivos: [] }, new Date(2025, 2, 6));
+  check(c1.texto.length > 20 && !c1.texto.includes('**'), 'hay consejo del día sin marcas de negrita');
+  check(perfiles.consejoDelDia({ id: 'p1', cultivos: [] }, new Date(2025, 2, 6)).texto === c1.texto, 'el consejo no cambia durante el día');
+  check(new Set(Array.from({ length: 10 }, (_, i) => perfiles.consejoDelDia({ id: 'p1' }, new Date(2025, 2, 6 + i)).texto)).size > 5, 'el consejo cambia cada día');
+  check(Array.from({ length: 15 }, (_, i) => perfiles.consejoDelDia({ id: 'op', rol: 'operario' }, new Date(2025, 2, 6 + i))).every((c) => c.producto === null), 'al operario solo le tocan consejos generales');
+
+  delete globalThis.window;
+  delete globalThis.fetch;
 }
 
 // ────────────────────────────────────────────────────────────
